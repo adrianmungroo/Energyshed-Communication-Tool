@@ -1,8 +1,6 @@
 # Atlanta Energyshed communication tool (static site)
 
-A static rebuild of the original Streamlit communication tool, built with [Astro](https://astro.build).
-It compiles to plain HTML, CSS, JS and JSON, so it can be hosted on GitHub Pages
-(or any static host) with no server or database.
+A static rebuild of the Streamlit communication tool, now built with [Astro](https://astro.build).
 
 ## Run it locally
 
