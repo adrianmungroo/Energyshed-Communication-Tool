@@ -1,0 +1,224 @@
+---
+import Base from '../layouts/Base.astro';
+import { url } from '../site';
+
+const YEAR = 2025;
+---
+
+<Base
+  title={`${YEAR} energy baseline`}
+  active="baseline/"
+  app
+  description={`Modelled ${YEAR} electricity and natural gas use across the Southern Company area, on a hexagon grid.`}
+>
+  <div class="base" data-base={url('')} data-year={YEAR}>
+    <header class="base-head">
+      <p class="eyebrow">Model baseline</p>
+      <h1>Where energy is used, {YEAR}</h1>
+      <p class="lede">
+        Annual electricity and natural gas use from Energyshed's AGEM model, calibrated to observed {YEAR} totals for the Southern Company balancing area. Each hexagon covers about 36 km².
+      </p>
+    </header>
+
+    <div class="base-controls">
+      <div>
+        <span class="control-label">Energy</span>
+        <div class="seg" role="group" aria-label="Energy" data-energy></div>
+      </div>
+      <div>
+        <span class="control-label">Sector</span>
+        <div class="seg" role="group" aria-label="Sector" data-sector></div>
+      </div>
+    </div>
+
+    <div class="base__grid">
+      <section class="card card--map" aria-labelledby="map-h">
+        <div class="map-top">
+          <p class="card-label">Map</p>
+          <div class="seg" role="group" aria-label="Map area" data-regions></div>
+        </div>
+        <h2 id="map-h" data-map-title>Loading…</h2>
+        <p class="map-sub" data-map-sub></p>
+        <div class="map-frame">
+          <div class="map-tools" role="toolbar" aria-label="Map navigation">
+            <button type="button" data-zoom="in" aria-label="Zoom in">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+            </button>
+            <button type="button" data-zoom="out" aria-label="Zoom out">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+            </button>
+            <button type="button" data-zoom="reset" aria-label="Fit the whole area">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.2 6.2V3.2H6.2M9.8 3.2h3v3M12.8 9.8v3h-3M6.2 12.8h-3v-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </button>
+            <span class="map-zoom-level" data-zoom-level>100%</span>
+          </div>
+          <div class="map" data-map></div>
+        </div>
+        <div class="legend" data-legend aria-label="Colour key"></div>
+        <div class="map-keys">
+          <span class="tract-key" data-tract-key hidden><span class="tract-key__swatch"></span>Census tracts</span>
+          <span class="context-key" data-context-key hidden><span class="context-key__swatch"></span>Atlanta region</span>
+        </div>
+        <p class="region-note" data-region-note></p>
+        <p class="hint">
+          Scroll or pinch to zoom, drag to pan, and double-click to zoom in. Colours split the hexagons in view into
+          seven equal-sized groups. Commercial includes data centers. Industrial natural gas is not included. A hexagon
+          belongs to an area when its centre lies inside it.
+        </p>
+      </section>
+
+      <section class="card card--info" aria-live="polite" data-info></section>
+    </div>
+
+    <noscript><p class="hint">The map needs JavaScript to load its data.</p></noscript>
+  </div>
+</Base>
+
+<script>
+  import { mountBaseline } from '../scripts/baseline';
+  const root = document.querySelector<HTMLElement>('.base');
+  if (root) mountBaseline(root);
+</script>
+
+<style is:global>
+  .base { --map-neutral: color-mix(in oklab, var(--paper-raised) 55%, var(--rule-strong)); }
+  .base-head { margin-bottom: 16px; max-width: 46rem; }
+  .base-head h1 { font-size: clamp(1.7rem, 3vw, 2.2rem); margin-bottom: 0.35rem; }
+  .base-head .lede { margin: 0; font-size: 0.98rem; }
+
+  .base-controls { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-bottom: 16px; }
+  .control-label {
+    display: block;
+    margin-bottom: 6px;
+    font: 650 0.72rem var(--sans);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  .base__grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+  @media (min-width: 1100px) {
+    .base__grid { grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); align-items: start; }
+    .card--info { position: sticky; top: 16px; }
+  }
+  .card {
+    background: var(--paper-raised);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 20px;
+    min-width: 0;
+  }
+  .card .card-label { margin-bottom: 0.5rem; }
+  .card h2 { font-size: 1.1rem; margin: 0 0 0.25rem; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+  .hint { color: var(--ink-soft); font-size: 0.84rem; margin: 0.6rem 0 0; line-height: 1.4; }
+
+  .map-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .map-top .card-label { margin: 0; }
+  .seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--paper-sunken);
+    border: 1px solid var(--rule);
+  }
+  .seg__btn {
+    font: 600 0.82rem var(--sans);
+    color: var(--ink-soft);
+    background: none;
+    border: 0;
+    border-radius: 6px;
+    padding: 6px 11px;
+    cursor: pointer;
+  }
+  .seg__btn:hover:not(:disabled) { color: var(--ink); }
+  .seg__btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .seg__btn[aria-pressed='true'] { background: var(--ink); color: var(--paper-raised); }
+
+  .map-sub { margin: 0; color: var(--ink-soft); font-size: 0.86rem; }
+  .map-frame { position: relative; max-width: 640px; margin: 8px auto 0; }
+  .map svg {
+    width: 100%;
+    height: auto;
+    max-height: 680px;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+    background: color-mix(in oklab, var(--rule) 42%, var(--paper-raised));
+    border-radius: 10px;
+    outline: none;
+  }
+  .map svg:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  .map svg.is-panning,
+  .map svg.is-panning .hex { cursor: grabbing; }
+  .map-tools {
+    position: absolute;
+    z-index: 1;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .map-tools button {
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: color-mix(in oklab, var(--paper-raised) 88%, transparent);
+    color: var(--ink);
+    box-shadow: 0 1px 2px color-mix(in oklab, var(--ink) 12%, transparent);
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+  }
+  .map-tools button:hover:not(:disabled) { background: var(--paper-raised); }
+  .map-tools button:disabled { opacity: 0.4; cursor: default; }
+  .map-tools button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .map-zoom-level {
+    margin-top: 2px;
+    font: 600 0.68rem var(--sans);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-soft);
+    background: color-mix(in oklab, var(--paper-raised) 88%, transparent);
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    padding: 2px 6px;
+  }
+  .hex { stroke: var(--paper-raised); stroke-width: 0.7; vector-effect: non-scaling-stroke; cursor: pointer; }
+  .map svg.is-large .hex { stroke-width: 0.35; }
+  .hex:hover { stroke: var(--ink); stroke-width: 1.6; }
+  .hex-selected { fill: none; stroke: var(--ink); stroke-width: 2.2; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .tracts path { fill: none; stroke: var(--ink-soft); stroke-width: 0.45; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .county-lines path { fill: none; stroke: var(--ink); stroke-opacity: 0.45; stroke-width: 0.9; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .map svg.is-large .county-lines path { stroke-opacity: 0.28; stroke-width: 0.55; }
+  .context-outline path { fill: none; stroke: var(--ink); stroke-width: 1.4; vector-effect: non-scaling-stroke; pointer-events: none; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; font-size: 0.8rem; color: var(--ink-soft); }
+  .legend__item { display: inline-flex; align-items: center; gap: 6px; }
+  .legend__swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--rule); }
+  .map-keys { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; }
+  .map-keys:empty, .map-keys:not(:has(:not([hidden]))) { display: none; }
+  .tract-key, .context-key { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--ink-soft); }
+  .tract-key[hidden], .context-key[hidden] { display: none; }
+  .tract-key__swatch { width: 18px; border-top: 1px solid var(--ink-soft); }
+  .context-key__swatch { width: 18px; height: 12px; border: 2px solid var(--ink); border-radius: 2px; }
+  .region-note { font-size: 0.82rem; color: var(--ink-soft); margin: 10px 0 0; line-height: 1.4; }
+
+  .info__rows { display: grid; margin-top: 12px; border-top: 1px solid var(--rule); }
+  .info__row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0 7px 14px; border-bottom: 1px solid var(--rule); font-size: 0.88rem; }
+  .info__row.is-strong { padding-left: 0; font-weight: 650; }
+  .info__label { color: var(--ink-soft); }
+  .info__row.is-strong .info__label { color: var(--ink); }
+  .info__value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .link-button {
+    margin-top: 12px;
+    font: 600 0.86rem var(--sans); color: var(--accent); background: none; border: 0; padding: 4px 0; cursor: pointer;
+    text-decoration: underline; text-underline-offset: 0.18em;
+  }
+</style>

@@ -17,3 +17,7 @@ Thumbs.db
 
 # Downloaded county outlines (re-fetched by npm run regions)
 scripts/.cache/
+
+# AGEM export drop (3.7 GB). Only public/datasets/baseline-*.json is published.
+scripts/input/exports/
+exports.zip

@@ -1,0 +1,592 @@
+import { geoIdentity, geoPath, type GeoPermissibleObjects } from 'd3-geo';
+
+/* Baseline hexagon map. Data: public/datasets/baseline-<year>.json, built by
+   scripts/make_h3_baseline.py from the AGEM export's cells.csv. */
+
+interface BaselineData {
+  meta: { year: number; resolution: number; cells: number; notIncluded?: string };
+  cells: {
+    id: string[];
+    ring: number[][]; // [lon, lat, lon, lat, ...]
+    area: number[]; // bit 1 = ARC 11, 2 = Georgia Power, 4 = Southern Company outline
+    peak: number[];
+    res_elec_mwh: number[];
+    com_elec_mwh: number[];
+    ind_elec_mwh: number[];
+    res_gas_mwh: number[];
+    com_gas_mwh: number[];
+  };
+}
+interface Region { id: string; label: string; short: string; description: string; counties: string[] }
+
+type Energy = 'elec' | 'gas';
+type Sector = 'all' | 'res' | 'com' | 'ind';
+interface State { region: string; energy: Energy; sector: Sector; cell: number | null }
+
+const AREA_BIT: Record<string, number> = { arc: 1, gpc: 2 }; // Southern Company view shows every cell
+const CONTEXT_REGION = 'arc';
+const CLASSES = 7;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const MAP_W = 560;
+
+const SECTOR_LABEL: Record<Sector, string> = {
+  all: 'All sectors',
+  res: 'Residential',
+  com: 'Commercial',
+  ind: 'Industrial',
+};
+const ENERGY_LABEL: Record<Energy, string> = { elec: 'Electricity', gas: 'Natural gas' };
+
+/* ---------- Helpers ---------- */
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, cls?: string) => {
+  const n = document.createElementNS(SVG_NS, tag);
+  if (cls) n.setAttribute('class', cls);
+  return n;
+};
+
+/** MWh with a sensible unit: 640 MWh, 57 GWh, 1.5 TWh. */
+export function fmtEnergy(mwh: number): string {
+  const sig = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: v < 10 ? 1 : 0 });
+  if (mwh >= 1e6) return `${sig(mwh / 1e6)} TWh`;
+  if (mwh >= 1e3) return `${sig(mwh / 1e3)} GWh`;
+  return `${sig(mwh)} MWh`;
+}
+
+function readHash(): Partial<State> {
+  const p = new URLSearchParams(location.hash.slice(1));
+  return {
+    region: p.get('r') ?? undefined,
+    energy: (p.get('e') as Energy) ?? undefined,
+    sector: (p.get('s') as Sector) ?? undefined,
+  };
+}
+function writeHash(s: State) {
+  history.replaceState(null, '', `#${new URLSearchParams({ r: s.region, e: s.energy, s: s.sector })}`);
+}
+
+/* ---------- Pan and zoom ---------- */
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 32;
+
+interface MapView {
+  zoomBy(factor: number): void;
+  reset(): void;
+}
+
+/** Wheel, pinch, drag, double-click, and keyboard navigation for one map SVG.
+    The drawn geography lives in `layer`; zooming transforms that group. */
+function attachMapView(
+  svg: SVGSVGElement,
+  layer: SVGGElement,
+  width: number,
+  height: number,
+  onChange: (k: number) => void,
+  onTap: (target: EventTarget | null) => void,
+): MapView {
+  let k = 1;
+  let tx = 0;
+  let ty = 0;
+
+  const apply = () => {
+    layer.setAttribute('transform', `translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${k.toFixed(4)})`);
+    onChange(k);
+  };
+  const clamp = () => {
+    k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
+    tx = Math.min(0, Math.max(width * (1 - k), tx));
+    ty = Math.min(0, Math.max(height * (1 - k), ty));
+  };
+  const clientToSvg = (clientX: number, clientY: number) => {
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return { x: width / 2, y: height / 2 };
+    const p = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+    return { x: p.x, y: p.y };
+  };
+  const zoomAt = (svgX: number, svgY: number, next: number) => {
+    const cx = (svgX - tx) / k;
+    const cy = (svgY - ty) / k;
+    k = next;
+    tx = svgX - k * cx;
+    ty = svgY - k * cy;
+    clamp();
+    apply();
+  };
+
+  svg.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const { x, y } = clientToSvg(e.clientX, e.clientY);
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1;
+      const gain = e.ctrlKey ? 0.01 : 0.0016;
+      zoomAt(x, y, k * Math.exp(-e.deltaY * unit * gain));
+    },
+    { passive: false },
+  );
+
+  let tapTimer = 0;
+  const pointers = new Map<number, { x: number; y: number }>();
+  let drag: { x: number; y: number; tx: number; ty: number; moved: boolean; target: EventTarget | null } | null = null;
+  let pinch: { dist: number; k: number } | null = null;
+
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    svg.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, k };
+      drag = null;
+      return;
+    }
+    drag = { x: e.clientX, y: e.clientY, tx, ty, moved: false, target: e.target };
+  });
+  svg.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size >= 2 && pinch) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const mid = clientToSvg((a.x + b.x) / 2, (a.y + b.y) / 2);
+      zoomAt(mid.x, mid.y, pinch.k * (dist / pinch.dist));
+      svg.classList.add('is-panning');
+      return;
+    }
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    svg.classList.add('is-panning');
+    const ctm = svg.getScreenCTM();
+    const sx = ctm ? Math.hypot(ctm.a, ctm.b) || 1 : 1;
+    const sy = ctm ? Math.hypot(ctm.c, ctm.d) || 1 : 1;
+    tx = drag.tx + dx / sx;
+    ty = drag.ty + dy / sy;
+    clamp();
+    apply();
+  });
+  const endPointer = (e: PointerEvent) => {
+    const started = drag;
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size > 0) return;
+    drag = null;
+    svg.classList.remove('is-panning');
+    // A drag that the bounds clamp back to the start (the fitted view can't pan)
+    // is still a tap. Pointer capture retargets click, so the pressed element is used.
+    const panned = !!started?.moved && (Math.abs(tx - started.tx) > 0.5 || Math.abs(ty - started.ty) > 0.5);
+    if (panned || !started) return;
+    window.clearTimeout(tapTimer);
+    const target = started.target;
+    tapTimer = window.setTimeout(() => onTap(target), 220);
+  };
+  svg.addEventListener('pointerup', endPointer);
+  svg.addEventListener('pointercancel', endPointer);
+  svg.addEventListener('pointerleave', (e) => {
+    if (pointers.has(e.pointerId) && !svg.hasPointerCapture(e.pointerId)) endPointer(e);
+  });
+
+  svg.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    window.clearTimeout(tapTimer);
+    const { x, y } = clientToSvg(e.clientX, e.clientY);
+    zoomAt(x, y, k * 2);
+  });
+
+  svg.addEventListener('keydown', (e) => {
+    const pan = width * 0.12;
+    if (e.key === '+' || e.key === '=') zoomAt(width / 2, height / 2, k * 1.5);
+    else if (e.key === '-' || e.key === '_') zoomAt(width / 2, height / 2, k / 1.5);
+    else if (e.key === '0' || e.key === 'Home') {
+      k = 1;
+      tx = 0;
+      ty = 0;
+      apply();
+    } else if (e.key === 'ArrowLeft') {
+      tx += pan;
+      clamp();
+      apply();
+    } else if (e.key === 'ArrowRight') {
+      tx -= pan;
+      clamp();
+      apply();
+    } else if (e.key === 'ArrowUp') {
+      ty += pan;
+      clamp();
+      apply();
+    } else if (e.key === 'ArrowDown') {
+      ty -= pan;
+      clamp();
+      apply();
+    } else return;
+    e.preventDefault();
+  });
+
+  return {
+    zoomBy(factor) {
+      zoomAt(width / 2, height / 2, k * factor);
+    },
+    reset() {
+      k = 1;
+      tx = 0;
+      ty = 0;
+      apply();
+    },
+  };
+}
+
+/* ---------- Mount ---------- */
+export async function mountBaseline(root: HTMLElement) {
+  const base = root.dataset.base ?? '/';
+  const year = root.dataset.year ?? '2025';
+  const q = <T extends Element = HTMLElement>(sel: string) => root.querySelector<T>(sel)!;
+
+  let data: BaselineData;
+  let geo: GeoJSON.FeatureCollection;
+  let regions: Region[];
+  let tracts: GeoJSON.Feature[] = [];
+  try {
+    const get = (f: string) => fetch(`${base}datasets/${f}`).then((r) => {
+      if (!r.ok) throw new Error(f);
+      return r.json();
+    });
+    const tractReq = fetch(`${base}datasets/tracts-arc.geojson`).then((r) => (r.ok ? r.json() : null));
+    [data, geo, { regions }, tracts] = await Promise.all([
+      get(`baseline-${year}.json`),
+      get('counties.geojson'),
+      get('regions.json'),
+      tractReq.then((t) => t?.features ?? []),
+    ]);
+  } catch {
+    q('[data-map-title]').textContent = "Couldn't load the map data. Reload the page to try again.";
+    return;
+  }
+
+  const c = data.cells;
+  const n = c.id.length;
+  const regionById = new Map(regions.map((r) => [r.id, r]));
+
+  // Squash longitudes so a planar projection keeps shapes right at Georgia's latitude.
+  const k = Math.cos((33 * Math.PI) / 180);
+  const scaleLon = (g: GeoJSON.Geometry) => {
+    const walk = (a: any): void => {
+      if (typeof a[0] === 'number') a[0] *= k;
+      else a.forEach(walk);
+    };
+    if ('coordinates' in g) walk(g.coordinates);
+  };
+  for (const f of geo.features) scaleLon(f.geometry);
+  for (const f of tracts) scaleLon(f.geometry);
+  for (const ring of c.ring) for (let i = 0; i < ring.length; i += 2) ring[i] *= k;
+  const featureById = new Map(geo.features.map((f) => [String(f.properties?.fips ?? f.id), f]));
+
+  const h = readHash();
+  const state: State = {
+    region: regionById.has(h.region ?? '') ? h.region! : 'arc',
+    energy: h.energy === 'gas' ? 'gas' : 'elec',
+    sector: h.sector && h.sector in SECTOR_LABEL ? h.sector : 'all',
+    cell: null,
+  };
+  if (state.energy === 'gas' && state.sector === 'ind') state.sector = 'all';
+
+  const inRegion = (i: number, region = state.region) => {
+    const bit = AREA_BIT[region];
+    return bit == null || (c.area[i] & bit) !== 0;
+  };
+  const elecTotal = (i: number) => c.res_elec_mwh[i] + c.com_elec_mwh[i] + c.ind_elec_mwh[i];
+  const gasTotal = (i: number) => c.res_gas_mwh[i] + c.com_gas_mwh[i];
+  const measure = (i: number): number => {
+    const { energy: e, sector: s } = state;
+    if (e === 'elec') {
+      if (s === 'res') return c.res_elec_mwh[i];
+      if (s === 'com') return c.com_elec_mwh[i];
+      if (s === 'ind') return c.ind_elec_mwh[i];
+      return elecTotal(i);
+    }
+    if (s === 'res') return c.res_gas_mwh[i];
+    if (s === 'com') return c.com_gas_mwh[i];
+    return gasTotal(i);
+  };
+
+  /* ---------- Segmented controls ---------- */
+  function segmented<T extends string>(sel: string, options: [T, string][], pick: (v: T) => void) {
+    const wrap = q(sel);
+    const buttons = new Map<T, HTMLButtonElement>();
+    for (const [v, label] of options) {
+      const b = el('button', 'seg__btn', label);
+      b.type = 'button';
+      b.addEventListener('click', () => pick(v));
+      wrap.append(b);
+      buttons.set(v, b);
+    }
+    return buttons;
+  }
+  const regionButtons = segmented('[data-regions]', regions.map((r) => [r.id, r.short]), (v) => {
+    if (v !== state.region) update({ region: v, cell: null }, true);
+  });
+  const energyButtons = segmented<Energy>('[data-energy]', [['elec', 'Electricity'], ['gas', 'Natural gas']], (v) =>
+    update({ energy: v, sector: v === 'gas' && state.sector === 'ind' ? 'all' : state.sector }),
+  );
+  const sectorButtons = segmented<Sector>(
+    '[data-sector]',
+    [['all', 'All'], ['res', 'Residential'], ['com', 'Commercial'], ['ind', 'Industrial']],
+    (v) => update({ sector: v }),
+  );
+
+  /* ---------- Map ---------- */
+  const mapWrap = q('[data-map]');
+  const zoomLevel = q('[data-zoom-level]');
+  const zoomButtons = {
+    in: q<HTMLButtonElement>('[data-zoom="in"]'),
+    out: q<HTMLButtonElement>('[data-zoom="out"]'),
+    reset: q<HTMLButtonElement>('[data-zoom="reset"]'),
+  };
+  let hexPaths: { i: number; p: SVGPathElement }[] = [];
+  let selectedOutline: SVGPathElement | null = null;
+  let view: MapView | null = null;
+  let tractGroup: SVGGElement | null = null;
+
+  zoomButtons.in.addEventListener('click', () => view?.zoomBy(1.5));
+  zoomButtons.out.addEventListener('click', () => view?.zoomBy(1 / 1.5));
+  zoomButtons.reset.addEventListener('click', () => view?.reset());
+
+  function drawMap() {
+    const r = regionById.get(state.region)!;
+    const feats = r.counties.map((f) => featureById.get(f)!).filter(Boolean);
+    const fc = { type: 'FeatureCollection', features: feats } as GeoPermissibleObjects;
+    const projection = geoIdentity().reflectY(true).fitWidth(MAP_W - 16, fc);
+    const path = geoPath(projection);
+    const [[, y0], [, y1]] = path.bounds(fc);
+    projection.translate([projection.translate()[0] + 8, projection.translate()[1] + 8 - y0]);
+    const H = Math.ceil(y1 - y0) + 16;
+
+    const svg = svgEl('svg', feats.length > 30 ? 'is-large' : '');
+    svg.setAttribute('viewBox', `0 0 ${MAP_W} ${H}`);
+    svg.setAttribute('role', 'application');
+    svg.setAttribute('tabindex', '0');
+    svg.setAttribute(
+      'aria-label',
+      `Hexagon map of the ${r.label}. Scroll or pinch to zoom, drag to pan, click a hexagon for its numbers. Arrow keys pan, plus and minus zoom.`,
+    );
+
+    const layer = svgEl('g', 'map-layer');
+    const hexes = svgEl('g', 'hexes');
+    hexPaths = [];
+    for (let i = 0; i < n; i++) {
+      if (!inRegion(i)) continue;
+      const ring = c.ring[i];
+      let d = '';
+      for (let j = 0; j < ring.length; j += 2) {
+        const [x, y] = projection([ring[j], ring[j + 1]])!;
+        d += `${j ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+      }
+      const p = svgEl('path', 'hex');
+      p.setAttribute('d', `${d}Z`);
+      p.dataset.i = String(i);
+      hexes.append(p);
+      hexPaths.push({ i, p });
+    }
+    layer.append(hexes);
+
+    // Census tracts sit on the Atlanta map only: light enough to ignore at the
+    // fitted view, and a bit stronger once the map is zoomed in.
+    tractGroup = null;
+    if (r.id === CONTEXT_REGION && tracts.length) {
+      tractGroup = svgEl('g', 'tracts');
+      for (const f of tracts) {
+        const p = svgEl('path');
+        const d = path(f);
+        if (d) p.setAttribute('d', d);
+        tractGroup.append(p);
+      }
+      layer.append(tractGroup);
+    }
+
+    const lines = svgEl('g', 'county-lines');
+    for (const f of feats) {
+      const p = svgEl('path');
+      p.setAttribute('d', path(f) ?? '');
+      lines.append(p);
+    }
+    layer.append(lines);
+
+    const context = regionById.get(CONTEXT_REGION);
+    if (r.id !== CONTEXT_REGION && context) {
+      const g = svgEl('g', 'context-outline');
+      for (const fips of context.counties) {
+        const f = featureById.get(fips);
+        if (!f) continue;
+        const p = svgEl('path');
+        p.setAttribute('d', path(f) ?? '');
+        g.append(p);
+      }
+      layer.append(g);
+    }
+
+    selectedOutline = svgEl('path', 'hex-selected');
+    layer.append(selectedOutline);
+    svg.append(layer);
+    const cellAt = (t: EventTarget | null) => {
+      const i = (t as SVGElement | null)?.dataset?.i;
+      return i == null ? null : Number(i);
+    };
+    view = attachMapView(svg, layer, MAP_W, H, syncZoom, (target) => {
+      const i = cellAt(target);
+      if (i != null) update({ cell: state.cell === i ? null : i });
+    });
+
+    let hovered: number | null = null;
+    hexes.addEventListener('mousemove', (e) => {
+      if (svg.classList.contains('is-panning')) return;
+      const i = cellAt(e.target);
+      if (state.cell == null && i !== hovered) showInfo((hovered = i));
+    });
+    hexes.addEventListener('mouseleave', () => {
+      hovered = null;
+      if (state.cell == null) showInfo(null);
+    });
+
+    mapWrap.replaceChildren(svg);
+    syncZoom(1);
+  }
+
+  function syncZoom(k: number) {
+    zoomLevel.textContent = `${Math.round(k * 100)}%`;
+    zoomButtons.in.disabled = k >= 31.9;
+    zoomButtons.out.disabled = k <= 1.01;
+    zoomButtons.reset.disabled = k <= 1.01;
+    const opacity = Math.min(0.55, 0.16 + Math.log2(Math.max(k, 1)) * 0.13);
+    tractGroup?.setAttribute('stroke-opacity', opacity.toFixed(2));
+  }
+
+  /* ---------- Colour classes (quantiles of the cells in view) ---------- */
+  const legend = q('[data-legend]');
+  const accent = () => (state.energy === 'gas' ? 'var(--fuel-peaker)' : 'var(--accent)');
+  const shade = (cls: number) =>
+    `color-mix(in oklab, ${accent()} ${Math.round(12 + (cls / (CLASSES - 1)) * 80)}%, var(--map-neutral))`;
+
+  function paint() {
+    const vals = hexPaths.map(({ i }) => measure(i)).filter((v) => v > 0).sort((a, b) => a - b);
+    const breaks: number[] = [];
+    for (let j = 1; j < CLASSES; j++) breaks.push(vals[Math.floor((j / CLASSES) * (vals.length - 1))] ?? 0);
+    const classOf = (v: number) => {
+      let j = 0;
+      while (j < breaks.length && v > breaks[j]) j++;
+      return j;
+    };
+    for (const { i, p } of hexPaths) {
+      const v = measure(i);
+      p.style.fill = v > 0 ? shade(classOf(v)) : 'var(--map-neutral)';
+    }
+
+    legend.replaceChildren();
+    const lo = vals[0] ?? 0;
+    const hi = vals[vals.length - 1] ?? 0;
+    const edges = [lo, ...breaks, hi];
+    for (let j = 0; j < CLASSES; j++) {
+      const item = el('span', 'legend__item');
+      const sw = el('span', 'legend__swatch');
+      sw.style.background = shade(j);
+      item.append(sw, el('span', '', j === CLASSES - 1 ? `over ${fmtEnergy(edges[j])}` : `up to ${fmtEnergy(edges[j + 1])}`));
+      legend.append(item);
+    }
+    if (vals.length < hexPaths.length) {
+      const item = el('span', 'legend__item');
+      const sw = el('span', 'legend__swatch');
+      sw.style.background = 'var(--map-neutral)';
+      item.append(sw, el('span', '', 'none'));
+      legend.append(item);
+    }
+  }
+
+  /* ---------- Details panel: one hexagon, or the whole area ---------- */
+  const info = q('[data-info]');
+  function row(label: string, v: string, strong = false) {
+    const r = el('div', `info__row${strong ? ' is-strong' : ''}`);
+    r.append(el('span', 'info__label', label), el('span', 'info__value', v));
+    return r;
+  }
+  function showInfo(i: number | null) {
+    const region = regionById.get(state.region)!;
+    const head = el('div', 'info__head');
+    const rows = el('div', 'info__rows');
+    if (i == null) {
+      let e = [0, 0, 0];
+      let g = [0, 0];
+      let count = 0;
+      for (const { i: j } of hexPaths) {
+        e = [e[0] + c.res_elec_mwh[j], e[1] + c.com_elec_mwh[j], e[2] + c.ind_elec_mwh[j]];
+        g = [g[0] + c.res_gas_mwh[j], g[1] + c.com_gas_mwh[j]];
+        count++;
+      }
+      head.append(el('p', 'card-label', 'Whole area'), el('h2', '', region.label));
+      rows.append(
+        row('Electricity', fmtEnergy(e[0] + e[1] + e[2]), true),
+        row('Residential', fmtEnergy(e[0])),
+        row('Commercial', fmtEnergy(e[1])),
+        row('Industrial', fmtEnergy(e[2])),
+        row('Natural gas (homes and businesses)', fmtEnergy(g[0] + g[1]), true),
+        row('Residential', fmtEnergy(g[0])),
+        row('Commercial', fmtEnergy(g[1])),
+        row('Hexagons', count.toLocaleString('en-US')),
+      );
+      info.replaceChildren(head, rows, el('p', 'hint', 'Point at a hexagon for its numbers; select one to keep it.'));
+      selectedOutline?.setAttribute('d', '');
+      return;
+    }
+    head.append(el('p', 'card-label', state.cell === i ? 'Selected hexagon' : 'Hexagon'), el('h2', '', c.id[i]));
+    rows.append(
+      row('Electricity', fmtEnergy(elecTotal(i)), true),
+      row('Residential', fmtEnergy(c.res_elec_mwh[i])),
+      row('Commercial', fmtEnergy(c.com_elec_mwh[i])),
+      row('Industrial', fmtEnergy(c.ind_elec_mwh[i])),
+      row('Highest hour', `${c.peak[i].toLocaleString('en-US', { maximumFractionDigits: 1 })} MW`),
+      row('Natural gas (homes and businesses)', fmtEnergy(gasTotal(i)), true),
+      row('Residential', fmtEnergy(c.res_gas_mwh[i])),
+      row('Commercial', fmtEnergy(c.com_gas_mwh[i])),
+    );
+    const clear = el('button', 'link-button', 'Show whole area');
+    clear.type = 'button';
+    clear.addEventListener('click', () => update({ cell: null }));
+    info.replaceChildren(head, rows, ...(state.cell === i ? [clear] : []));
+    const p = hexPaths.find((x) => x.i === i)?.p;
+    selectedOutline?.setAttribute('d', state.cell === i && p ? p.getAttribute('d')! : '');
+  }
+
+  /* ---------- Render ---------- */
+  function render() {
+    const r = regionById.get(state.region)!;
+    for (const [id, b] of regionButtons) b.setAttribute('aria-pressed', String(id === r.id));
+    for (const [id, b] of energyButtons) b.setAttribute('aria-pressed', String(id === state.energy));
+    for (const [id, b] of sectorButtons) {
+      b.setAttribute('aria-pressed', String(id === state.sector));
+      b.disabled = state.energy === 'gas' && id === 'ind';
+      b.title = b.disabled ? 'Industrial natural gas is not in this dataset' : '';
+    }
+    q('[data-map-title]').textContent =
+      `${ENERGY_LABEL[state.energy]} use, ${state.sector === 'all' ? 'all sectors' : SECTOR_LABEL[state.sector].toLowerCase()}`;
+    q('[data-map-sub]').textContent = `${data.meta.year} baseline, annual total per hexagon`;
+    q('[data-region-note]').textContent = r.description;
+    q('[data-context-key]').hidden = r.id === CONTEXT_REGION;
+    q('[data-tract-key]').hidden = r.id !== CONTEXT_REGION || tractGroup == null;
+    paint();
+    showInfo(state.cell);
+  }
+
+  function update(patch: Partial<State>, redraw = false) {
+    Object.assign(state, patch);
+    writeHash(state);
+    if (redraw) drawMap();
+    render();
+  }
+
+  drawMap();
+  render();
+}

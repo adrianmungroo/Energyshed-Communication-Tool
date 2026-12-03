@@ -1,37 +1,93 @@
-// Builds the map geography for the dashboard:
-//   public/datasets/counties.geojson  every county the dashboard can show
-//   public/datasets/regions.json      which counties belong to each map area
+// Builds the map geography:
+//   public/datasets/counties.geojson    counties each map area can show
+//   public/datasets/regions.json        which counties belong to each map area
+//   public/datasets/tracts-arc.geojson  census tracts for the ARC 11 map
 //
 //   npm run regions
 //
-// Georgia Power and Southern Company are APPROXIMATED from whole states until
-// official outlines are added. To make them exact, save the HIFLD outlines as
-//   scripts/input/georgia-power.geojson   (Electric Retail Service Territories)
-//   scripts/input/soco.geojson            (Control Areas / balancing authorities)
-// and re-run. Counties whose centre falls inside an outline are then included.
+// County shapes come from scripts/input/all_us_counties.geojson and tract shapes
+// from scripts/input/georgia_census_tracts.geojson (Census TIGER, NAD83).
+// Georgia Power and Southern Company membership uses the HIFLD outlines in
+//   scripts/input/georgia-power.geojson
+//   scripts/input/soco.geojson
+// A county is included when its centre falls inside an outline.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { geoArea, geoCentroid, geoContains } from 'd3-geo';
 
 const here = (p) => new URL(p, import.meta.url);
-const COUNTIES_URL = 'https://raw.githubusercontent.com/plotly/datasets/master/geojson-counties-fips.json';
-const CACHE = here('./.cache/us-counties.geojson');
 
 // States the outlines can reach (GA, AL, MS, FL). Counties outside every area are dropped.
 const STATES = { '13': 'GA', '01': 'AL', '28': 'MS', '12': 'FL' };
+// Keep bends the map can actually show once zoomed in (~40 m). Tracts are drawn
+// faint, so their extra river wiggles are smoothed a little harder (~120 m).
+const COUNTY_TOL = 0.0004;
+const TRACT_TOL = 0.0012;
 
 const ARC = ['13057', '13063', '13067', '13089', '13097', '13113', '13117', '13121', '13135', '13151', '13247'];
 
-async function loadCounties() {
-  if (!existsSync(CACHE)) {
-    console.log('Downloading U.S. county outlines…');
-    const res = await fetch(COUNTIES_URL);
-    if (!res.ok) throw new Error(`Download failed (${res.status}): ${COUNTIES_URL}`);
-    mkdirSync(here('./.cache/'), { recursive: true });
-    writeFileSync(CACHE, await res.text());
+function loadCounties() {
+  const path = here('./input/all_us_counties.geojson');
+  if (!existsSync(path)) throw new Error('Missing scripts/input/all_us_counties.geojson');
+  const all = JSON.parse(readFileSync(path, 'utf8'));
+  return all.features
+    .filter((f) => STATES[f.properties?.STATEFP])
+    .map((f) => ({ ...f, id: String(f.properties.GEOID).padStart(5, '0') }));
+}
+
+/** Distance from point p to the segment a–b, in degrees. */
+function segDist(p, a, b) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+/** Douglas–Peucker. Keeps the ring closed and drops rings that collapse. */
+function simplifyRing(ring, tol) {
+  const closed = ring.length > 3 && ring[0][0] === ring.at(-1)[0] && ring[0][1] === ring.at(-1)[1];
+  const open = closed ? ring.slice(0, -1) : ring.slice();
+  if (open.length <= 3) return null;
+  const keep = new Uint8Array(open.length);
+  keep[0] = 1;
+  keep[open.length - 1] = 1;
+  const stack = [[0, open.length - 1]];
+  while (stack.length) {
+    const [s, e] = stack.pop();
+    let max = 0;
+    let idx = -1;
+    for (let i = s + 1; i < e; i++) {
+      const d = segDist(open[i], open[s], open[e]);
+      if (d > max) {
+        max = d;
+        idx = i;
+      }
+    }
+    if (idx >= 0 && max > tol) {
+      keep[idx] = 1;
+      stack.push([s, idx], [idx, e]);
+    }
   }
-  const all = JSON.parse(readFileSync(CACHE, 'utf8'));
-  return all.features.filter((f) => STATES[f.id.slice(0, 2)]);
+  const out = [];
+  for (let i = 0; i < open.length; i++) if (keep[i]) out.push([+open[i][0].toFixed(4), +open[i][1].toFixed(4)]);
+  if (out.length < 3) return null;
+  out.push(out[0]);
+  return out;
+}
+
+function simplifyGeometry(g, tol) {
+  const rings = (list) => list.map((r) => simplifyRing(r, tol)).filter(Boolean);
+  if (g.type === 'Polygon') {
+    const coordinates = rings(g.coordinates);
+    return coordinates.length ? { type: 'Polygon', coordinates } : null;
+  }
+  if (g.type === 'MultiPolygon') {
+    const coordinates = g.coordinates.map((poly) => rings(poly)).filter((poly) => poly.length);
+    return coordinates.length ? { type: 'MultiPolygon', coordinates } : null;
+  }
+  return null;
 }
 
 /**
@@ -64,7 +120,7 @@ function fromOutline(file, counties) {
   return inside.map((c) => c.id);
 }
 
-const counties = await loadCounties();
+const counties = loadCounties();
 const inState = (...codes) => counties.filter((c) => codes.includes(c.id.slice(0, 2))).map((c) => c.id);
 
 const gpcExact = fromOutline('georgia-power.geojson', counties);
@@ -108,17 +164,27 @@ const features = counties
   .map((c) => ({
     type: 'Feature',
     id: c.id,
-    properties: { fips: c.id, name: c.properties.NAME, state: STATES[c.id.slice(0, 2)] },
-    // Round coordinates to ~10 m to keep the file small.
-    geometry: roundGeometry(c.geometry),
-  }));
+    properties: { fips: c.id, name: c.properties.NAME, state: STATES[c.properties.STATEFP] },
+    geometry: simplifyGeometry(c.geometry, COUNTY_TOL),
+  }))
+  .filter((f) => f.geometry);
 
-function roundGeometry(g) {
-  const r = (c) => (typeof c[0] === 'number' ? [+c[0].toFixed(4), +c[1].toFixed(4)] : c.map(r));
-  return { type: g.type, coordinates: r(g.coordinates) };
-}
+const arcSet = new Set(ARC);
+const tractPath = here('./input/georgia_census_tracts.geojson');
+const tractFeatures = existsSync(tractPath)
+  ? JSON.parse(readFileSync(tractPath, 'utf8')).features
+      .filter((f) => arcSet.has(`${f.properties.STATEFP}${f.properties.COUNTYFP}`))
+      .map((f) => ({
+        type: 'Feature',
+        properties: { geoid: f.properties.GEOID },
+        geometry: simplifyGeometry(f.geometry, TRACT_TOL),
+      }))
+      .filter((f) => f.geometry)
+  : [];
 
 writeFileSync(here('../public/datasets/counties.geojson'), JSON.stringify({ type: 'FeatureCollection', features }));
 writeFileSync(here('../public/datasets/regions.json'), JSON.stringify({ regions }, null, 2) + '\n');
+writeFileSync(here('../public/datasets/tracts-arc.geojson'), JSON.stringify({ type: 'FeatureCollection', features: tractFeatures }));
 for (const r of regions) console.log(`${r.short}: ${r.counties.length} counties${r.approximate ? ' (approximate)' : ''}`);
 console.log(`Wrote ${features.length} counties to public/datasets/counties.geojson`);
+console.log(`Wrote ${tractFeatures.length} census tracts to public/datasets/tracts-arc.geojson`);
