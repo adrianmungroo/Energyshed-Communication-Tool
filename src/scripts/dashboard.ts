@@ -108,7 +108,7 @@ export async function mountDashboard(root: HTMLElement) {
   const region0 = regionById.get(fromHash.region ?? '') ?? regions[0];
   const state: State = {
     region: region0.id,
-    scenario: scenarioById.has(fromHash.scenario ?? '') ? fromHash.scenario! : data.scenarios[1]?.id ?? BASELINE,
+    scenario: scenarioById.has(fromHash.scenario ?? '') ? fromHash.scenario! : BASELINE,
     outcome: outcomeById.has(fromHash.outcome ?? '') ? fromHash.outcome! : data.outcomes[0].id,
     county: region0.counties.includes(fromHash.county ?? '') ? fromHash.county! : null,
   };
