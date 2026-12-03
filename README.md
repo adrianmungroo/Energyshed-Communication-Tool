@@ -2,7 +2,7 @@
 
 A static rebuild of the Streamlit communication tool, now built with [Astro](https://astro.build).
 
-## Run it locally
+## Run it locally!
 
 Requires Node 22.23.4 or newer (`node -v` to check).
 
