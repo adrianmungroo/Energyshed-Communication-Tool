@@ -21,3 +21,5 @@ scripts/.cache/
 # AGEM export drop (3.7 GB). Only public/datasets/baseline-*.json is published.
 scripts/input/exports/
 exports.zip
+scripts/input/all_us_counties.geojson
+scripts/input/georgia_census_tracts.geojson
