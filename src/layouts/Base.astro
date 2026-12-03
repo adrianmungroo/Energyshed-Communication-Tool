@@ -91,13 +91,19 @@ const fullTitle = title === 'Atlanta Energyshed' ? title : `${title} | Atlanta E
           <li>
             <a href={url('baseline/')} aria-current={active === 'baseline/' ? 'page' : undefined}>
               <span class="sidebar__dot" style="background: var(--accent)"></span>
-              2025 energy baseline map
+              <span class="sidebar__link-text">
+                2025 energy baseline map
+                <span class="sidebar__sub">Sample section</span>
+              </span>
             </a>
           </li>
           <li>
             <a href={url(dashboard.slug)} aria-current={active === dashboard.slug ? 'page' : undefined}>
               <span class="sidebar__dot" style="background: var(--fuel-nuclear)"></span>
-              {dashboard.title}
+              <span class="sidebar__link-text">
+                {dashboard.title}
+                <span class="sidebar__sub">Unfinished section</span>
+              </span>
             </a>
           </li>
         </ul>
