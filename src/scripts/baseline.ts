@@ -21,10 +21,12 @@ interface Region { id: string; label: string; short: string; description: string
 
 type Energy = 'elec' | 'gas';
 type Sector = 'all' | 'res' | 'com' | 'ind';
-interface State { region: string; energy: Energy; sector: Sector; cell: number | null }
+type View = 'hex' | 'county';
+interface State { region: string; energy: Energy; sector: Sector; view: View; cell: number | null; county: string | null }
 
 const AREA_BIT: Record<string, number> = { arc: 1, gpc: 2 }; // Southern Company view shows every cell
 const CONTEXT_REGION = 'arc';
+const REGION_ORDER = ['soco', 'gpc', 'arc']; // Southern Company is the default view
 const CLASSES = 7;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAP_W = 560;
@@ -64,10 +66,11 @@ function readHash(): Partial<State> {
     region: p.get('r') ?? undefined,
     energy: (p.get('e') as Energy) ?? undefined,
     sector: (p.get('s') as Sector) ?? undefined,
+    view: (p.get('v') as View) ?? undefined,
   };
 }
 function writeHash(s: State) {
-  history.replaceState(null, '', `#${new URLSearchParams({ r: s.region, e: s.energy, s: s.sector })}`);
+  history.replaceState(null, '', `#${new URLSearchParams({ r: s.region, e: s.energy, s: s.sector, v: s.view })}`);
 }
 
 /* ---------- Pan and zoom ---------- */
@@ -269,6 +272,7 @@ export async function mountBaseline(root: HTMLElement) {
     return;
   }
 
+  regions = [...regions].sort((a, b) => REGION_ORDER.indexOf(a.id) - REGION_ORDER.indexOf(b.id));
   const c = data.cells;
   const n = c.id.length;
   const regionById = new Map(regions.map((r) => [r.id, r]));
@@ -289,11 +293,14 @@ export async function mountBaseline(root: HTMLElement) {
 
   const h = readHash();
   const state: State = {
-    region: regionById.has(h.region ?? '') ? h.region! : 'arc',
+    region: regionById.has(h.region ?? '') ? h.region! : REGION_ORDER[0],
     energy: h.energy === 'gas' ? 'gas' : 'elec',
     sector: h.sector && h.sector in SECTOR_LABEL ? h.sector : 'all',
+    view: h.view === 'county' ? 'county' : 'hex',
     cell: null,
+    county: null,
   };
+  const countyMode = () => state.view === 'county' && state.region !== CONTEXT_REGION;
   if (state.energy === 'gas' && state.sector === 'ind') state.sector = 'all';
 
   const inRegion = (i: number, region = state.region) => {
@@ -302,17 +309,103 @@ export async function mountBaseline(root: HTMLElement) {
   };
   const elecTotal = (i: number) => c.res_elec_mwh[i] + c.com_elec_mwh[i] + c.ind_elec_mwh[i];
   const gasTotal = (i: number) => c.res_gas_mwh[i] + c.com_gas_mwh[i];
-  const measure = (i: number): number => {
-    const { energy: e, sector: s } = state;
+  const pick = (re: number, ce: number, ie: number, rg: number, cg: number): number => {
+    const { energy: e, sector: sec } = state;
     if (e === 'elec') {
-      if (s === 'res') return c.res_elec_mwh[i];
-      if (s === 'com') return c.com_elec_mwh[i];
-      if (s === 'ind') return c.ind_elec_mwh[i];
-      return elecTotal(i);
+      if (sec === 'res') return re;
+      if (sec === 'com') return ce;
+      if (sec === 'ind') return ie;
+      return re + ce + ie;
     }
-    if (s === 'res') return c.res_gas_mwh[i];
-    if (s === 'com') return c.com_gas_mwh[i];
-    return gasTotal(i);
+    if (sec === 'res') return rg;
+    if (sec === 'com') return cg;
+    return rg + cg;
+  };
+  const measure = (i: number): number =>
+    pick(c.res_elec_mwh[i], c.com_elec_mwh[i], c.ind_elec_mwh[i], c.res_gas_mwh[i], c.com_gas_mwh[i]);
+
+  /* ---------- Counties: which county holds each hexagon centre ---------- */
+  type Poly = { rings: number[][][]; box: [number, number, number, number] };
+  const countyPolys = new Map<string, Poly[]>();
+  for (const f of geo.features) {
+    const g = f.geometry as GeoJSON.Polygon | GeoJSON.MultiPolygon;
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    countyPolys.set(
+      String(f.properties?.fips ?? f.id),
+      polys.map((rings) => {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [x, y] of rings[0]) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+        return { rings, box: [x0, y0, x1, y1] as [number, number, number, number] };
+      }),
+    );
+  }
+  const inRing = (x: number, y: number, ring: number[][]) => {
+    let inside = false;
+    for (let a = 0, b = ring.length - 1; a < ring.length; b = a++) {
+      const [xi, yi] = ring[a];
+      const [xj, yj] = ring[b];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  let cellCounty: (string | null)[] | null = null;
+  const ensureCellCounty = () => {
+    if (cellCounty) return cellCounty;
+    cellCounty = new Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      const ring = c.ring[i];
+      let x = 0;
+      let y = 0;
+      const m = ring.length / 2;
+      for (let j = 0; j < ring.length; j += 2) {
+        x += ring[j];
+        y += ring[j + 1];
+      }
+      x /= m;
+      y /= m;
+      search: for (const [fips, polys] of countyPolys) {
+        for (const { rings, box } of polys) {
+          if (x < box[0] || x > box[2] || y < box[1] || y > box[3]) continue;
+          if (inRing(x, y, rings[0]) && !rings.slice(1).some((h) => inRing(x, y, h))) {
+            cellCounty[i] = fips;
+            break search;
+          }
+        }
+      }
+    }
+    return cellCounty;
+  };
+  interface CountyAgg { re: number; ce: number; ie: number; rg: number; cg: number; peak: number; n: number }
+  let countyAgg = new Map<string, CountyAgg>();
+  const buildCountyAgg = () => {
+    const cc = ensureCellCounty();
+    countyAgg = new Map();
+    for (let i = 0; i < n; i++) {
+      const f = cc[i];
+      if (!f || !inRegion(i)) continue;
+      const a = countyAgg.get(f) ?? { re: 0, ce: 0, ie: 0, rg: 0, cg: 0, peak: 0, n: 0 };
+      a.re += c.res_elec_mwh[i];
+      a.ce += c.com_elec_mwh[i];
+      a.ie += c.ind_elec_mwh[i];
+      a.rg += c.res_gas_mwh[i];
+      a.cg += c.com_gas_mwh[i];
+      a.peak += c.peak[i]; // sum of hexagon peaks, not the county's own peak hour
+      a.n++;
+      countyAgg.set(f, a);
+    }
+  };
+  const countyValue = (f: string) => {
+    const a = countyAgg.get(f);
+    return a ? pick(a.re, a.ce, a.ie, a.rg, a.cg) : 0;
+  };
+  const countyName = (f: string) => {
+    const p = featureById.get(f)?.properties;
+    return p ? `${p.name} County, ${p.state}` : f;
   };
 
   /* ---------- Segmented controls ---------- */
@@ -329,7 +422,10 @@ export async function mountBaseline(root: HTMLElement) {
     return buttons;
   }
   const regionButtons = segmented('[data-regions]', regions.map((r) => [r.id, r.short]), (v) => {
-    if (v !== state.region) update({ region: v, cell: null }, true);
+    if (v !== state.region) update({ region: v, cell: null, county: null }, true);
+  });
+  const viewButtons = segmented<View>('[data-view]', [['hex', 'Hexagons'], ['county', 'Counties']], (v) => {
+    if (v !== state.view) update({ view: v, cell: null, county: null }, true);
   });
   const energyButtons = segmented<Energy>('[data-energy]', [['elec', 'Electricity'], ['gas', 'Natural gas']], (v) =>
     update({ energy: v, sector: v === 'gas' && state.sector === 'ind' ? 'all' : state.sector }),
@@ -348,7 +444,8 @@ export async function mountBaseline(root: HTMLElement) {
     out: q<HTMLButtonElement>('[data-zoom="out"]'),
     reset: q<HTMLButtonElement>('[data-zoom="reset"]'),
   };
-  let hexPaths: { i: number; p: SVGPathElement }[] = [];
+  let hexPaths: { i: number; p: SVGPathElement; county?: string }[] = [];
+  const unitValue = (u: { i: number; county?: string }) => (u.county ? countyValue(u.county) : measure(u.i));
   let selectedOutline: SVGPathElement | null = null;
   let view: MapView | null = null;
   let tractGroup: SVGGElement | null = null;
@@ -373,25 +470,38 @@ export async function mountBaseline(root: HTMLElement) {
     svg.setAttribute('tabindex', '0');
     svg.setAttribute(
       'aria-label',
-      `Hexagon map of the ${r.label}. Scroll or pinch to zoom, drag to pan, click a hexagon for its numbers. Arrow keys pan, plus and minus zoom.`,
+      `${countyMode() ? 'County' : 'Hexagon'} map of the ${r.label}. Scroll or pinch to zoom, drag to pan, click an area for its numbers. Arrow keys pan, plus and minus zoom.`,
     );
 
     const layer = svgEl('g', 'map-layer');
     const hexes = svgEl('g', 'hexes');
     hexPaths = [];
-    for (let i = 0; i < n; i++) {
-      if (!inRegion(i)) continue;
-      const ring = c.ring[i];
-      let d = '';
-      for (let j = 0; j < ring.length; j += 2) {
-        const [x, y] = projection([ring[j], ring[j + 1]])!;
-        d += `${j ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+    if (countyMode()) {
+      buildCountyAgg();
+      for (const fips of r.counties) {
+        const f = featureById.get(fips);
+        if (!f) continue;
+        const p = svgEl('path', 'hex county-unit');
+        p.setAttribute('d', path(f) ?? '');
+        p.dataset.county = fips;
+        hexes.append(p);
+        hexPaths.push({ i: -1, p, county: fips });
       }
-      const p = svgEl('path', 'hex');
-      p.setAttribute('d', `${d}Z`);
-      p.dataset.i = String(i);
-      hexes.append(p);
-      hexPaths.push({ i, p });
+    } else {
+      for (let i = 0; i < n; i++) {
+        if (!inRegion(i)) continue;
+        const ring = c.ring[i];
+        let d = '';
+        for (let j = 0; j < ring.length; j += 2) {
+          const [x, y] = projection([ring[j], ring[j + 1]])!;
+          d += `${j ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+        }
+        const p = svgEl('path', 'hex');
+        p.setAttribute('d', `${d}Z`);
+        p.dataset.i = String(i);
+        hexes.append(p);
+        hexPaths.push({ i, p });
+      }
     }
     layer.append(hexes);
 
@@ -409,13 +519,15 @@ export async function mountBaseline(root: HTMLElement) {
       layer.append(tractGroup);
     }
 
-    const lines = svgEl('g', 'county-lines');
-    for (const f of feats) {
-      const p = svgEl('path');
-      p.setAttribute('d', path(f) ?? '');
-      lines.append(p);
+    if (!countyMode()) {
+      const lines = svgEl('g', 'county-lines');
+      for (const f of feats) {
+        const p = svgEl('path');
+        p.setAttribute('d', path(f) ?? '');
+        lines.append(p);
+      }
+      layer.append(lines);
     }
-    layer.append(lines);
 
     const context = regionById.get(CONTEXT_REGION);
     if (r.id !== CONTEXT_REGION && context) {
@@ -437,20 +549,34 @@ export async function mountBaseline(root: HTMLElement) {
       const i = (t as SVGElement | null)?.dataset?.i;
       return i == null ? null : Number(i);
     };
+    const countyAt = (t: EventTarget | null) => (t as SVGElement | null)?.dataset?.county ?? null;
     view = attachMapView(svg, layer, MAP_W, H, syncZoom, (target) => {
+      const f = countyAt(target);
+      if (f) {
+        update({ county: state.county === f ? null : f });
+        return;
+      }
       const i = cellAt(target);
       if (i != null) update({ cell: state.cell === i ? null : i });
     });
 
     let hovered: number | null = null;
+    let hoveredCounty: string | null = null;
     hexes.addEventListener('mousemove', (e) => {
       if (svg.classList.contains('is-panning')) return;
+      if (state.cell != null || state.county != null) return;
+      const f = countyAt(e.target);
+      if (f) {
+        if (f !== hoveredCounty) showCounty((hoveredCounty = f));
+        return;
+      }
       const i = cellAt(e.target);
-      if (state.cell == null && i !== hovered) showInfo((hovered = i));
+      if (i !== hovered) showInfo((hovered = i));
     });
     hexes.addEventListener('mouseleave', () => {
       hovered = null;
-      if (state.cell == null) showInfo(null);
+      hoveredCounty = null;
+      if (state.cell == null && state.county == null) showInfo(null);
     });
 
     mapWrap.replaceChildren(svg);
@@ -473,7 +599,7 @@ export async function mountBaseline(root: HTMLElement) {
     `color-mix(in oklab, ${accent()} ${Math.round(12 + (cls / (CLASSES - 1)) * 80)}%, var(--map-neutral))`;
 
   function paint() {
-    const vals = hexPaths.map(({ i }) => measure(i)).filter((v) => v > 0).sort((a, b) => a - b);
+    const vals = hexPaths.map((u) => unitValue(u)).filter((v) => v > 0).sort((a, b) => a - b);
     const breaks: number[] = [];
     for (let j = 1; j < CLASSES; j++) breaks.push(vals[Math.floor((j / CLASSES) * (vals.length - 1))] ?? 0);
     const classOf = (v: number) => {
@@ -481,8 +607,9 @@ export async function mountBaseline(root: HTMLElement) {
       while (j < breaks.length && v > breaks[j]) j++;
       return j;
     };
-    for (const { i, p } of hexPaths) {
-      const v = measure(i);
+    for (const u of hexPaths) {
+      const { p } = u;
+      const v = unitValue(u);
       p.style.fill = v > 0 ? shade(classOf(v)) : 'var(--map-neutral)';
     }
 
@@ -521,7 +648,8 @@ export async function mountBaseline(root: HTMLElement) {
       let e = [0, 0, 0];
       let g = [0, 0];
       let count = 0;
-      for (const { i: j } of hexPaths) {
+      for (let j = 0; j < n; j++) {
+        if (!inRegion(j)) continue;
         e = [e[0] + c.res_elec_mwh[j], e[1] + c.com_elec_mwh[j], e[2] + c.ind_elec_mwh[j]];
         g = [g[0] + c.res_gas_mwh[j], g[1] + c.com_gas_mwh[j]];
         count++;
@@ -535,9 +663,9 @@ export async function mountBaseline(root: HTMLElement) {
         row('Natural gas (homes and businesses)', fmtEnergy(g[0] + g[1]), true),
         row('Residential', fmtEnergy(g[0])),
         row('Commercial', fmtEnergy(g[1])),
-        row('Hexagons', count.toLocaleString('en-US')),
+        row(countyMode() ? 'Counties' : 'Hexagons', (countyMode() ? hexPaths.length : count).toLocaleString('en-US')),
       );
-      info.replaceChildren(head, rows, el('p', 'hint', 'Point at a hexagon for its numbers; select one to keep it.'));
+      info.replaceChildren(head, rows, el('p', 'hint', `Point at a ${countyMode() ? 'county' : 'hexagon'} for its numbers; select one to keep it.`));
       selectedOutline?.setAttribute('d', '');
       return;
     }
@@ -554,16 +682,43 @@ export async function mountBaseline(root: HTMLElement) {
     );
     const clear = el('button', 'link-button', 'Show whole area');
     clear.type = 'button';
-    clear.addEventListener('click', () => update({ cell: null }));
+    clear.addEventListener('click', () => update({ cell: null, county: null }));
     info.replaceChildren(head, rows, ...(state.cell === i ? [clear] : []));
     const p = hexPaths.find((x) => x.i === i)?.p;
     selectedOutline?.setAttribute('d', state.cell === i && p ? p.getAttribute('d')! : '');
   }
 
+  function showCounty(f: string | null) {
+    if (f == null) return showInfo(null);
+    const a = countyAgg.get(f) ?? { re: 0, ce: 0, ie: 0, rg: 0, cg: 0, peak: 0, n: 0 };
+    const head = el('div', 'info__head');
+    head.append(el('p', 'card-label', state.county === f ? 'Selected county' : 'County'), el('h2', '', countyName(f)));
+    const rows = el('div', 'info__rows');
+    rows.append(
+      row('Electricity', fmtEnergy(a.re + a.ce + a.ie), true),
+      row('Residential', fmtEnergy(a.re)),
+      row('Commercial', fmtEnergy(a.ce)),
+      row('Industrial', fmtEnergy(a.ie)),
+      row('Natural gas (homes and businesses)', fmtEnergy(a.rg + a.cg), true),
+      row('Residential', fmtEnergy(a.rg)),
+      row('Commercial', fmtEnergy(a.cg)),
+      row('Hexagons counted', a.n.toLocaleString('en-US')),
+    );
+    const clear = el('button', 'link-button', 'Show whole area');
+    clear.type = 'button';
+    clear.addEventListener('click', () => update({ cell: null, county: null }));
+    info.replaceChildren(head, rows, ...(state.county === f ? [clear] : []));
+    const p = hexPaths.find((x) => x.county === f)?.p;
+    selectedOutline?.setAttribute('d', state.county === f && p ? p.getAttribute('d')! : '');
+  }
+  const showSelected = () => (state.county ? showCounty(state.county) : showInfo(state.cell));
+
   /* ---------- Render ---------- */
   function render() {
     const r = regionById.get(state.region)!;
     for (const [id, b] of regionButtons) b.setAttribute('aria-pressed', String(id === r.id));
+    for (const [id, b] of viewButtons) b.setAttribute('aria-pressed', String(id === state.view));
+    q('[data-view]').hidden = r.id === CONTEXT_REGION;
     for (const [id, b] of energyButtons) b.setAttribute('aria-pressed', String(id === state.energy));
     for (const [id, b] of sectorButtons) {
       b.setAttribute('aria-pressed', String(id === state.sector));
@@ -572,12 +727,12 @@ export async function mountBaseline(root: HTMLElement) {
     }
     q('[data-map-title]').textContent =
       `${ENERGY_LABEL[state.energy]} use, ${state.sector === 'all' ? 'all sectors' : SECTOR_LABEL[state.sector].toLowerCase()}`;
-    q('[data-map-sub]').textContent = `${data.meta.year} baseline, annual total per hexagon`;
+    q('[data-map-sub]').textContent = `${data.meta.year} baseline, annual total per ${countyMode() ? 'county' : 'hexagon'}`;
     q('[data-region-note]').textContent = r.description;
     q('[data-context-key]').hidden = r.id === CONTEXT_REGION;
     q('[data-tract-key]').hidden = r.id !== CONTEXT_REGION || tractGroup == null;
     paint();
-    showInfo(state.cell);
+    showSelected();
   }
 
   function update(patch: Partial<State>, redraw = false) {

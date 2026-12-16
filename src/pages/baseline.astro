@@ -35,7 +35,10 @@ const YEAR = 2025;
       <section class="card card--map" aria-labelledby="map-h">
         <div class="map-top">
           <p class="card-label">Map</p>
-          <div class="seg" role="group" aria-label="Map area" data-regions></div>
+          <div class="map-top__ctl">
+            <div class="seg" role="group" aria-label="Map detail" data-view></div>
+            <div class="seg" role="group" aria-label="Map area" data-regions></div>
+          </div>
         </div>
         <h2 id="map-h" data-map-title>Loading…</h2>
         <p class="map-sub" data-map-sub></p>
@@ -114,6 +117,8 @@ const YEAR = 2025;
 
   .map-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
   .map-top .card-label { margin: 0; }
+  .map-top__ctl { display: flex; flex-wrap: wrap; gap: 8px; }
+  .seg[hidden] { display: none; }
   .seg {
     display: inline-flex;
     flex-wrap: wrap;
