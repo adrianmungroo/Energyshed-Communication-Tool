@@ -60,6 +60,10 @@ const YEAR = 2025;
         <div class="legend" data-legend aria-label="Colour key"></div>
         <div class="map-keys">
           <span class="tract-key" data-tract-key hidden><span class="tract-key__swatch"></span>Census tracts</span>
+          <label class="grid-key" data-grid-key hidden>
+            <input type="checkbox" data-grid checked />
+            <span class="grid-key__swatch"></span>Finer hexagon grid (about 5 km², outlines only)
+          </label>
           <span class="context-key" data-context-key hidden><span class="context-key__swatch"></span>Atlanta region</span>
         </div>
         <p class="region-note" data-region-note></p>
@@ -199,6 +203,13 @@ const YEAR = 2025;
   .map svg.is-large .hex { stroke-width: 0.35; }
   .hex:hover { stroke: var(--ink); stroke-width: 1.6; }
   .hex-selected { fill: none; stroke: var(--ink); stroke-width: 2.2; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .hex7 path { fill: none; stroke: var(--ink); stroke-opacity: 0.2; stroke-width: 0.5; vector-effect: non-scaling-stroke; pointer-events: none; }
+  .map svg.no-grid .hex7 { display: none; }
+  .grid-key { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--ink-soft); cursor: pointer; }
+  .grid-key[hidden] { display: none; }
+  .grid-key__swatch { width: 14px; height: 12px; border: 1px solid color-mix(in oklab, var(--ink) 35%, transparent); border-radius: 3px; }
+  .tract-unit { stroke: color-mix(in oklab, var(--paper-raised) 65%, transparent); stroke-width: 0.35; }
+  .map svg.is-tract .county-lines path { stroke-opacity: 0.85; stroke-width: 1.7; }
   .tracts path { fill: none; stroke: var(--ink-soft); stroke-width: 0.45; vector-effect: non-scaling-stroke; pointer-events: none; }
   .county-lines path { fill: none; stroke: var(--ink); stroke-opacity: 0.45; stroke-width: 0.9; vector-effect: non-scaling-stroke; pointer-events: none; }
   .map svg.is-large .county-lines path { stroke-opacity: 0.28; stroke-width: 0.55; }
