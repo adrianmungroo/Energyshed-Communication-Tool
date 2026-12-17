@@ -1,0 +1,101 @@
+---
+import Base from '../layouts/Base.astro';
+import { url } from '../site';
+
+// Jan 22 sits 21.5 days into a 365-day plot. The marker x-position and its top and
+// bottom are fractions of the heatmap image, measured on the exported picture.
+const MARK = { left: 10.15, top: 4.6, bottom: 8.2 };
+---
+
+<Base
+  title="High-stress day"
+  active="stress/"
+  app
+  description="Baseline high-stress day in the Southern Company area: power plants and demand hour by hour, with the year of total CO2 emissions below."
+>
+  <div class="sx">
+    <header class="sx-head">
+      <p class="eyebrow">Baseline, high-stress day</p>
+      <h1>Supply, demand and CO₂ on the high-stress day</h1>
+      <p class="lede">
+        The animation steps through every hour of Wed Jan 22, 2025 in the Southern Company area. The left map shows the
+        power plants running (FLUX), the right map shows electricity demand per hexagon cell (A-GEM). The chart below
+        places that day within a full year of total CO₂ emissions.
+      </p>
+    </header>
+
+    <section class="sx-card" aria-labelledby="sx-anim-h">
+      <h2 id="sx-anim-h">Wed Jan 22, 2025, hour by hour</h2>
+      <img
+        class="sx-media"
+        src={url('media/stress-day.gif')}
+        width="1520"
+        height="436"
+        alt="Animation of one day, hour by hour. Left map: power plants sized by output in MW and colored by fuel. Right map: electricity demand in MW per hexagon cell, from low (blue) to high (maroon). Demand is highest around Atlanta."
+      />
+      <p class="sx-cap">
+        Left: plants, bubble area is MW, colored by fuel. Right: demand in MW per H3 hexagon cell, binned from blue (low)
+        to maroon (high). The clock in the corner shows the hour.
+      </p>
+    </section>
+
+    <section class="sx-card" aria-labelledby="sx-co2-h">
+      <h2 id="sx-co2-h">Total CO₂ through the year</h2>
+      <p class="sx-sub">Hour of day (vertical) by day of year (horizontal), short tons of CO₂ per hour.</p>
+      <div class="sx-plot">
+        <img
+          class="sx-media"
+          src={url('media/stress-co2-heatmap.png')}
+          width="1113"
+          height="389"
+          alt="Heatmap of total CO2 emissions by hour of day and day of year. Emissions are highest in summer afternoons and evenings and in the coldest winter days. A thin vertical line marks January 22."
+        />
+        <span
+          class="sx-mark"
+          style={`left:${MARK.left}%;top:${MARK.top}%;bottom:${MARK.bottom}%`}
+          aria-hidden="true"><span class="sx-mark__tag">Jan 22</span></span
+        >
+      </div>
+      <p class="sx-cap">The thin vertical line marks Jan 22, the day shown in the animation above.</p>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .sx-head { max-width: 46rem; margin-bottom: 16px; }
+  .sx-head h1 { font-size: clamp(1.7rem, 3vw, 2.2rem); margin-bottom: 0.35rem; }
+  .sx-head .lede { margin: 0; font-size: 0.98rem; }
+  .sx-card {
+    background: var(--paper-raised);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-bottom: 16px;
+    min-width: 0;
+  }
+  .sx-card h2 { font-size: 1.1rem; margin: 0 0 0.5rem; letter-spacing: -0.01em; }
+  .sx-sub { margin: 0 0 8px; color: var(--ink-soft); font-size: 0.86rem; }
+  .sx-media { display: block; width: 100%; height: auto; border-radius: 8px; background: #fff; }
+  .sx-cap { color: var(--ink-soft); font-size: 0.84rem; margin: 0.6rem 0 0; line-height: 1.4; }
+  .sx-plot { position: relative; margin-top: 22px; }
+  .sx-mark {
+    position: absolute;
+    width: 0;
+    border-left: 2px solid #e11d48;
+    transform: translateX(-1px);
+    pointer-events: none;
+  }
+  .sx-mark__tag {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    transform: translateX(-50%);
+    margin-bottom: 2px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #e11d48;
+    color: #fff;
+    font: 650 0.72rem var(--sans);
+    white-space: nowrap;
+  }
+</style>
